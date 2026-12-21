@@ -32716,7 +32716,11 @@ const semver = __nccwpck_require__(9317);
 
 const isWin = process.platform === 'win32';
 const isExecutableRegExp = /\.(?:com|exe)$/i;
-const isCmdShimRegExp = /node_modules[\\/].bin[\\/][^\\/]+\.cmd$/i;
+const isBatchFileRegExp = /\.(?:bat|cmd)$/i;
+// Windows strips trailing dots and spaces from file names, so `cmd.exe` runs `foo.bat ` as `foo.bat`
+// Other trailing whitespace, such as tabs, is treated the same way to be safe
+// See CVE-2024-36138 for the equivalent Node.js vulnerability
+const trailingDotsAndSpacesRegExp = /[.\s]+$/;
 
 // `options.shell` is supported in Node ^4.8.0, ^5.7.0 and >= 6.0.0
 const supportsShellOption = niceTry(() => semver.satisfies(process.version, '^4.8.0 || ^5.7.0 || >= 6.0.0', true)) || false;
@@ -32736,10 +32740,28 @@ function detectShebang(parsed) {
     return parsed.file;
 }
 
+function isBatchFile(parsed, commandFile) {
+    if (commandFile) {
+        return isBatchFileRegExp.test(commandFile.replace(trailingDotsAndSpacesRegExp, ''));
+    }
+
+    // The command couldn't be resolved, but cmd.exe might still find a batch file after stripping
+    // trailing dots and spaces, e.g.: `foo ` might run `foo.bat`
+    const command = parsed.command.replace(trailingDotsAndSpacesRegExp, '');
+    const file = command !== parsed.command ? resolveCommand(Object.assign({}, parsed, { command })) : null;
+
+    return isBatchFileRegExp.test(file || command);
+}
+
 function parseNonShell(parsed) {
     if (!isWin) {
         return parsed;
     }
+
+    // Windows file names can't contain double quotes, and cmd.exe ignores them in command names, so remove them
+    // Otherwise a quoted command, e.g. `"foo.bat"`, wouldn't be found and could be run as a batch file without
+    // being detected as one
+    parsed.command = parsed.command.replace(/"/g, '');
 
     // Detect & add support for shebangs
     const commandFile = detectShebang(parsed);
@@ -32750,23 +32772,29 @@ function parseNonShell(parsed) {
     // If a shell is required, use cmd.exe and take care of escaping everything correctly
     // Note that `forceShell` is an hidden option used only in tests
     if (parsed.options.forceShell || needsShell) {
-        // Need to double escape meta chars if the command is a cmd-shim located in `node_modules/.bin/`
-        // The cmd-shim simply calls execute the package bin file with NodeJS, proxying any argument
-        // Because the escape of metachars with ^ gets interpreted when the cmd.exe is first called,
-        // we need to double escape them
-        const needsDoubleEscapeMetaChars = isCmdShimRegExp.test(commandFile);
-
         // Normalize posix paths into OS compatible paths (e.g.: foo/bar -> foo\bar)
         // This is necessary otherwise it will always fail with ENOENT in those cases
         parsed.command = path.normalize(parsed.command);
 
         // Escape command & arguments
-        parsed.command = escape.command(parsed.command);
-        parsed.args = parsed.args.map((arg) => escape.argument(arg, needsDoubleEscapeMetaChars));
+        // Batch files need a different escaping strategy, see `lib/util/escape.js` for more information
+        if (isBatchFile(parsed, commandFile)) {
+            // Run the batch file by its resolved path, if it was found, otherwise as written
+            // When a batch file is run through a quoted name found in PATH, e.g. `"gradle"`, cmd.exe sets `%~dp0` to
+            // the current directory instead of the batch file's directory, which breaks batch files that use it to
+            // find their own files, such as Gradle's
+            parsed.command = escape.batchCommand(commandFile ? path.normalize(commandFile) : parsed.command);
+            parsed.args = parsed.args.map((arg) => escape.batchArgument(arg));
+        } else {
+            parsed.command = escape.command(parsed.command);
+            parsed.args = parsed.args.map((arg) => escape.argument(arg));
+        }
 
         const shellCommand = [parsed.command].concat(parsed.args).join(' ');
 
-        parsed.args = ['/d', '/s', '/c', `"${shellCommand}"`];
+        // Enable command extensions with /e:on, needed by the %cd:~,% trick, as they might be disabled in the registry
+        // Disable delayed expansion with /v:off, otherwise !VAR! would be expanded if enabled in the registry
+        parsed.args = ['/d', '/e:on', '/v:off', '/s', '/c', `"${shellCommand}"`];
         parsed.command = process.env.comspec || 'cmd.exe';
         parsed.options.windowsVerbatimArguments = true; // Tell node's spawn that the arguments are already escaped
     }
@@ -32841,50 +32869,109 @@ module.exports = parse;
 
 
 // See http://www.robvanderwoude.com/escapechars.php
-const metaCharsRegExp = /([()\][%!^"`<>&|;, *?])/g;
+// Note that % is not included because escaping it with ^ doesn't prevent %VAR% expansion if
+// a variable named `VAR^` exists, see `escapePercent()` below
+const metaCharsRegExp = /([()\][!^"`<>&|;, *?])/g;
+
+// cmd.exe treats CR and LF as command separators and there's no way to escape them
+// Allowing them would enable command injection, so we reject them instead
+const lineBreakRegExp = /[\r\n]/;
+
+function assertNoLineBreaks(arg) {
+    if (lineBreakRegExp.test(arg)) {
+        throw new TypeError('The command and its arguments cannot contain line breaks when executed through cmd.exe');
+    }
+}
+
+// %VAR% is expanded even inside double quotes or when escaped with ^, so we replace % with %%cd:~,%
+// The latter is an empty substring of the %cd% dynamic variable, which interrupts the expansion
+// This must be done after escaping meta chars, as the replacement must not be escaped itself
+function escapePercent(arg) {
+    return arg.replace(/%/g, '%%cd:~,%');
+}
+
+// Quotes an argument so that it's parsed back verbatim by programs following the Microsoft C runtime rules,
+// where backslashes are only special when they precede a double quote
+// Algorithm below is based on https://qntm.org/cmd, but implemented with a loop instead of regular expressions,
+// which runs in linear time and correctly handles any number of backslashes
+function quoteArgument(arg, escapedQuote) {
+    let quoted = '"';
+    let backslashes = 0;
+
+    for (const char of arg) {
+        if (char === '\\') {
+            backslashes += 1;
+            continue;
+        }
+
+        if (char === '"') {
+            // Sequence of backslashes followed by a double quote:
+            // double up all the backslashes and escape the double quote
+            quoted += '\\'.repeat(backslashes * 2) + escapedQuote;
+        } else {
+            // All other backslashes occur literally
+            quoted += '\\'.repeat(backslashes) + char;
+        }
+
+        backslashes = 0;
+    }
+
+    // Sequence of backslashes followed by the end of the string (which will become a double quote):
+    // double up all the backslashes
+    return `${quoted}${'\\'.repeat(backslashes * 2)}"`;
+}
 
 function escapeCommand(arg) {
-    // Escape meta chars
-    arg = arg.replace(metaCharsRegExp, '^$1');
+    assertNoLineBreaks(arg);
+
+    // Quote the command, so that cmd.exe treats it as a single name
+    // Otherwise cmd.exe would end the name at the first space, tab, `,`, `;` or `=`, even if escaped with ^,
+    // and run whatever it finds with that name, e.g. a batch file, with the rest as extra arguments
+    // Command names can't contain double quotes, see `parse.js`, and meta chars are literal inside quotes
+    return `"${escapePercent(arg)}"`;
+}
+
+function escapeArgument(arg) {
+    // Convert to string
+    arg = `${arg}`;
+
+    assertNoLineBreaks(arg);
+
+    // Quote the whole thing, escaping double quotes with a backslash
+    arg = quoteArgument(arg, '\\"');
+
+    // Escape meta chars and neutralize %VAR% expansion
+    arg = escapePercent(arg.replace(metaCharsRegExp, '^$1'));
 
     return arg;
 }
 
-function escapeArgument(arg, doubleEscapeMetaChars) {
+// Batch files (.bat and .cmd) usually proxy their arguments with %* or read them with "%~1",
+// which makes cmd.exe parse them a second time, after ^ escapes have already been consumed
+// Instead of escaping meta chars with ^, we rely on double quotes, which keep meta chars literal in both parses
+// This is the same approach taken by Rust after BatBadBut (CVE-2024-24576)
+
+function escapeBatchCommand(arg) {
+    assertNoLineBreaks(arg);
+
+    // Command names can't contain double quotes, so we just need to quote it
+    return `"${escapePercent(arg)}"`;
+}
+
+function escapeBatchArgument(arg) {
     // Convert to string
     arg = `${arg}`;
 
-    // Algorithm below is based on https://qntm.org/cmd
-    // It's slightly altered to disable JS backtracking to avoid hanging on specially crafted input
-    // Please see https://github.com/moxystudio/node-cross-spawn/pull/160 for more information
+    assertNoLineBreaks(arg);
 
-    // Sequence of backslashes followed by a double quote:
-    // double up all the backslashes and escape the double quote
-    arg = arg.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"');
-
-    // Sequence of backslashes followed by the end of the string
-    // (which will become a double quote later):
-    // double up all the backslashes
-    arg = arg.replace(/(?=(\\+?)?)\1$/, '$1$1');
-
-    // All other backslashes occur literally
-
-    // Quote the whole thing:
-    arg = `"${arg}"`;
-
-    // Escape meta chars
-    arg = arg.replace(metaCharsRegExp, '^$1');
-
-    // Double escape meta chars if necessary
-    if (doubleEscapeMetaChars) {
-        arg = arg.replace(metaCharsRegExp, '^$1');
-    }
-
-    return arg;
+    // Quote the whole thing, escaping double quotes by doubling them, which keeps cmd.exe's quoting balanced
+    return escapePercent(quoteArgument(arg, '""'));
 }
 
 module.exports.command = escapeCommand;
 module.exports.argument = escapeArgument;
+module.exports.batchCommand = escapeBatchCommand;
+module.exports.batchArgument = escapeBatchArgument;
 
 
 /***/ }),
@@ -32939,6 +33026,13 @@ const path = __nccwpck_require__(5622);
 const which = __nccwpck_require__(3411);
 const pathKey = __nccwpck_require__(7299)();
 
+// Returns the child's PATHEXT, which cmd.exe will use to find the command
+function getPathExt(env) {
+    const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATHEXT');
+
+    return key ? env[key] : undefined;
+}
+
 function resolveCommandAttempt(parsed, withoutPathExt) {
     const cwd = process.cwd();
     const hasCustomCwd = parsed.options.cwd != null;
@@ -32960,7 +33054,7 @@ function resolveCommandAttempt(parsed, withoutPathExt) {
     try {
         resolved = which.sync(parsed.command, {
             path: (parsed.options.env || process.env)[pathKey],
-            pathExt: withoutPathExt ? path.delimiter : undefined,
+            pathExt: withoutPathExt ? path.delimiter : getPathExt(parsed.options.env || process.env),
         });
     } catch (e) {
         /* Empty */
