@@ -1,6 +1,5 @@
 import * as core from '@actions/core'
 import {Octokit} from '@octokit/core'
-import * as OctokitTypes from '@octokit/types'
 import {inspect} from 'util'
 
 export class PullsHelper {
@@ -23,7 +22,13 @@ export class PullsHelper {
     excludeDrafts: boolean
   ): Promise<Pull[]> {
     const [owner, repo] = repository.split('/')
-    const params: OctokitTypes.RequestParameters = {
+    const params: {
+      owner: string
+      repo: string
+      head?: string
+      base?: string
+      cursor?: string
+    } = {
       owner: owner,
       repo: repo
     }
