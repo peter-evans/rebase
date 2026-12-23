@@ -155,6 +155,13 @@ jobs:
           repository: ${{ matrix.repo }}
 ```
 
+## Updating vendored checkout
+
+Update the checkout tag in `package.json` and run `npm run vendor`. Keep the
+checkout runtime dependencies in the root `package.json` in sync with the
+vendored manifest, then run `npm install --ignore-scripts`. Run
+`npm run build-checkout` before `npm run build` and commit the rebuilt `dist/`.
+
 ## License
 
 [MIT](LICENSE)
