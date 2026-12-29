@@ -47,7 +47,15 @@ function hasErrorCode(error: any): error is {code: string} {
   return typeof (error && error.code) === 'string'
 }
 
+// Octokit gives no reason when it can't connect to any of a host's addresses
+function isBlankConnectionError(error: any): error is {request: {url: string}} {
+  return error?.message === '' && !!error.request && !error.response
+}
+
 export function getErrorMessage(error: unknown): string {
+  if (isBlankConnectionError(error)) {
+    return `Failed to connect to ${error.request.url}`
+  }
   if (error instanceof Error) return error.message
   return String(error)
 }
