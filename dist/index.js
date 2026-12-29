@@ -814,7 +814,14 @@ function getStringAsArray(str) {
 function hasErrorCode(error) {
     return typeof (error && error.code) === 'string';
 }
+// Octokit gives no reason when it can't connect to any of a host's addresses
+function isBlankConnectionError(error) {
+    return (error === null || error === void 0 ? void 0 : error.message) === '' && !!error.request && !error.response;
+}
 function getErrorMessage(error) {
+    if (isBlankConnectionError(error)) {
+        return `Failed to connect to ${error.request.url}`;
+    }
     if (error instanceof Error)
         return error.message;
     return String(error);
