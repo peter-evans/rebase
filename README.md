@@ -13,6 +13,43 @@ Pull requests from forks are rebaseable only if they [allow edits from maintaine
       - uses: peter-evans/rebase@v4
 ```
 
+### Token and permissions
+
+For rebasing in the current repository, use the built-in `GITHUB_TOKEN` by default.
+Grant the job `contents: write` to push rebased branches and `pull-requests: read` to list open pull requests.
+Leave the `token` input unset to use `${{ github.token }}`.
+
+```yml
+name: Rebase
+on: workflow_dispatch
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: peter-evans/rebase@v4
+```
+
+Use a fine-grained personal access token or a GitHub App installation token when rebasing in another repository, when a rebase push changes files under `.github/workflows`, or when pushes must trigger other workflows. Pushes made with `GITHUB_TOKEN` do not trigger `push` workflows.
+
+Scope the custom token to the target repository and grant it **Contents: Read and write** and **Pull requests: Read-only**. Also grant **Workflows: Read and write** if the push updates workflow files. The job's `permissions` block only controls `GITHUB_TOKEN`, not the custom token.
+
+This example uses a fine-grained personal access token stored as the `REBASE_TOKEN` secret. For a GitHub App, generate an installation token in an earlier step and pass its output to `token` instead.
+
+```yml
+name: Rebase with a custom token
+on: workflow_dispatch
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: peter-evans/rebase@v4
+        with:
+          token: ${{ secrets.REBASE_TOKEN }}
+```
+
 ### Periodically rebase all pull requests
 
 The simplest way to use this action is to schedule it to run periodically.
@@ -67,7 +104,7 @@ jobs:
 
 | Name | Description | Default |
 | --- | --- | --- |
-| `token` | `GITHUB_TOKEN` or a `repo` scoped [PAT](https://docs.github.com/en/github/authenticating-to-github/creating-a-personal-access-token). The `workflow` scope may also be required if rebasing pull requests containing changes to workflows under `.github/workflows`. | `GITHUB_TOKEN` |
+| `token` | Token used to list pull requests and push rebased branches. See [Token and permissions](#token-and-permissions). | `GITHUB_TOKEN` (`github.token`) |
 | `repository` | The target GitHub repository containing the pull request. | `github.repository` (Current repository) |
 | `head` | Filter pull requests by head user or head organization and branch name in the format `user:ref-name` or `organization:ref-name`. Use the `*` wildcard match any ref. e.g. `my-org:new-script-format` or `octocat:*`. | |
 | `base` | Filter pull requests by base branch name. Example: `gh-pages`. | |
@@ -81,12 +118,12 @@ jobs:
 Pull requests that cannot be rebased due to conflicts are skipped and must be rebased manually.
 This does not cause the action to fail.
 
-If any other error occurs for a pull request, such as the push being rejected because the token lacks the `workflow` scope, the error is reported and the action continues with the remaining pull requests.
+If any other error occurs for a pull request, such as a push being rejected because the token cannot update workflow files, the error is reported and the action continues with the remaining pull requests.
 The action then fails once all pull requests have been processed.
 
 ### Rebase slash command
 
-Use the following two workflows and a `repo` scoped [PAT](https://docs.github.com/en/github/authenticating-to-github/creating-a-personal-access-token) to add a `/rebase` slash command to pull request comments.
+Use the following two workflows to add a `/rebase` slash command to pull request comments. The examples use a PAT stored as `secrets.PAT` to dispatch the command and add a reaction; those steps have their own permission requirements.
 The [slash-command-dispatch](https://github.com/peter-evans/slash-command-dispatch) action makes sure that the command is only executable by users with `write` access to the repository.
 
 ```yml
@@ -132,10 +169,8 @@ jobs:
 
 ### Target other repositories
 
-You can rebase requests in another repository by using a `repo` scoped [PAT](https://docs.github.com/en/github/authenticating-to-github/creating-a-personal-access-token) instead of `GITHUB_TOKEN`.
-The user associated with the PAT must have write access to the repository.
-
-This example targets multiple repositories.
+To rebase pull requests in another repository, use a custom token with the access described in [Token and permissions](#token-and-permissions).
+This example uses a PAT stored as `secrets.PAT` with access to every repository in the matrix.
 
 ```yml
 name: Rebase
