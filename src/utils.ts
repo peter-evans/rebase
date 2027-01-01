@@ -1,6 +1,12 @@
 import * as core from '@actions/core'
 import * as fs from 'fs'
 
+// Puts a space inside '::' and '##[', so that the runner never takes the text for a workflow command.
+// Use it for anything in the log that comes from somewhere else, such as commit messages.
+export function escapeCommands(text: string): string {
+  return text.replace(/:(?=:)|##(?=\[)/g, '$& ')
+}
+
 export function fileExistsSync(path: string): boolean {
   if (!path) {
     throw new Error("Arg 'path' must not be empty")

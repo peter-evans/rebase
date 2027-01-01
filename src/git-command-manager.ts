@@ -2,6 +2,7 @@ import * as exec from '@actions/exec'
 import * as io from '@actions/io'
 import * as utils from './utils'
 import * as path from 'path'
+import {Writable} from 'stream'
 
 const tagsRefSpec = '+refs/tags/*:refs/tags/*'
 
@@ -271,6 +272,7 @@ export class GitCommandManager {
       env,
       // Non-zero exit codes are handled below so that stderr can be included in the error
       ignoreReturnCode: true,
+      outStream: logStream(),
       listeners: {
         stdout: (data: Buffer) => {
           stdout.push(data.toString())
@@ -302,4 +304,21 @@ class GitOutput {
   stdout = ''
   stderr = ''
   exitCode = 0
+}
+
+// Sends what Git prints to the log as plain text, because it includes things like commit messages
+export const logStream = (): Writable => {
+  let end = ''
+  return new Writable({
+    write(chunk, _, next) {
+      // latin1 keeps every byte as it is. '::' and '##[' can be split between two chunks,
+      // so this looks at the end of the last one too.
+      const text = utils
+        .escapeCommands(end + chunk.toString('latin1'))
+        .slice(end.length)
+      process.stdout.write(Buffer.from(text, 'latin1'))
+      end = (end + text).slice(-2)
+      next()
+    }
+  })
 }

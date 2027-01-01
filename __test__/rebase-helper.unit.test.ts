@@ -142,4 +142,23 @@ describe('rebase helper tests', () => {
 
     expect(result).toEqual({rebasedCount: 1, failedRefs: []})
   })
+
+  it('logs the committer as plain text', async () => {
+    const committer = 'Ann\r::warning::text ##[warning]text é'
+    const identity = ['-c', `user.name=${committer}`]
+    const seedPath = path.join(tempDir, 'seed')
+    git(seedPath, 'checkout', 'a')
+    git(seedPath, ...identity, 'commit', '--amend', '--no-edit')
+    git(seedPath, 'push', '--force', 'origin', 'a')
+    const writeSpy = jest.spyOn(process.stdout, 'write')
+    const rebaseHelper = await createRebaseHelper()
+
+    await rebaseHelper.rebaseAll(pullsFor(['a']))
+
+    const log = writeSpy.mock.calls.map(([text]) => text.toString()).join('')
+    expect(log).toContain('Ann\r: :warning: :text ## [warning]text é')
+    expect(log).not.toMatch(/::warning|##\[/)
+    // Git is still given the original name
+    expect(git(workPath, 'config', '--local', 'user.name')).toContain(committer)
+  })
 })

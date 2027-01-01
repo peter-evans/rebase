@@ -39,11 +39,12 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.GitCommandManager = void 0;
+exports.logStream = exports.GitCommandManager = void 0;
 const exec = __importStar(__nccwpck_require__(5236));
 const io = __importStar(__nccwpck_require__(4994));
 const utils = __importStar(__nccwpck_require__(9277));
 const path = __importStar(__nccwpck_require__(6928));
+const stream_1 = __nccwpck_require__(2203);
 const tagsRefSpec = '+refs/tags/*:refs/tags/*';
 class GitCommandManager {
     constructor(workingDirectory, gitPath) {
@@ -276,6 +277,7 @@ class GitCommandManager {
                 env,
                 // Non-zero exit codes are handled below so that stderr can be included in the error
                 ignoreReturnCode: true,
+                outStream: (0, exports.logStream)(),
                 listeners: {
                     stdout: (data) => {
                         stdout.push(data.toString());
@@ -304,6 +306,23 @@ class GitOutput {
         this.exitCode = 0;
     }
 }
+// Sends what Git prints to the log as plain text, because it includes things like commit messages
+const logStream = () => {
+    let end = '';
+    return new stream_1.Writable({
+        write(chunk, _, next) {
+            // latin1 keeps every byte as it is. '::' and '##[' can be split between two chunks,
+            // so this looks at the end of the last one too.
+            const text = utils
+                .escapeCommands(end + chunk.toString('latin1'))
+                .slice(end.length);
+            process.stdout.write(Buffer.from(text, 'latin1'));
+            end = (end + text).slice(-2);
+            next();
+        }
+    });
+};
+exports.logStream = logStream;
 
 
 /***/ }),
@@ -777,9 +796,15 @@ var __importStar = (this && this.__importStar) || function (mod) {
     return result;
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.getErrorMessage = exports.getInputAsArray = exports.fileExistsSync = void 0;
+exports.getErrorMessage = exports.getInputAsArray = exports.fileExistsSync = exports.escapeCommands = void 0;
 const core = __importStar(__nccwpck_require__(7484));
 const fs = __importStar(__nccwpck_require__(9896));
+// Puts a space inside '::' and '##[', so that the runner never takes the text for a workflow command.
+// Use it for anything in the log that comes from somewhere else, such as commit messages.
+function escapeCommands(text) {
+    return text.replace(/:(?=:)|##(?=\[)/g, '$& ');
+}
+exports.escapeCommands = escapeCommands;
 function fileExistsSync(path) {
     if (!path) {
         throw new Error("Arg 'path' must not be empty");

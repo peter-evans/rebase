@@ -47,4 +47,16 @@ describe('utils tests', () => {
 
     expect(utils.getErrorMessage(error)).not.toContain('Failed to connect')
   })
+
+  it('puts a space inside the start of a workflow command', () => {
+    expect(utils.escapeCommands('::warning::text')).toEqual(': :warning: :text')
+    expect(utils.escapeCommands('a\r:::b')).toEqual('a\r: : :b')
+    expect(utils.escapeCommands('a ##[b]c')).toEqual('a ## [b]c')
+    expect(utils.escapeCommands('###[b]')).toEqual('### [b]')
+  })
+
+  it('does not put a space in any other text', () => {
+    const text = 'main: 1 file, #2 [ok] # [x]'
+    expect(utils.escapeCommands(text)).toEqual(text)
+  })
 })
