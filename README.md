@@ -121,7 +121,7 @@ jobs:
 ```
 
 This option alone does not force a rebase. If Git determines that the branch is already up to date and skips the rebase, its empty commits remain.
-If the rebase drops all commits from the pull request and the head branch ends up at the base commit, GitHub can leave the pull request open with no commits or changed files. If it stays open, close it manually.
+If the rebase drops all commits from the pull request and the head branch ends up at the base commit, GitHub can leave the pull request open with no commits or changed files. If it stays open, close it manually only if no more commits are expected.
 For example, this can happen to a new Copilot pull request that contains only its initial empty commit.
 
 ### Action inputs
