@@ -103,7 +103,7 @@ jobs:
 ### Drop commits that were empty from the start
 
 Pass `--no-keep-empty` through `rebase-options` to drop commits originally created with no changes when replaying a branch onto its updated base.
-Use a runner whose Git supports this option. The behaviour below was verified with Git 2.56.1.
+This option requires [Git 2.27 or later](https://github.com/git/git/blob/v2.27.0/Documentation/RelNotes/2.27.0.txt).
 
 ```yml
 name: Rebase and drop empty commits
@@ -120,8 +120,9 @@ jobs:
           rebase-options: --no-keep-empty
 ```
 
-This option alone does not rewrite a branch that is already up to date with its base, so its empty commits remain.
-If a branch needs rebasing and all its commits were empty from the start, it can end up pointing to the same commit as its base.
+This option alone does not force a rebase. If Git determines that the branch is already up to date and skips the rebase, its empty commits remain.
+If the rebase drops all commits from the pull request and the head branch ends up at the base commit, GitHub closes the pull request.
+For example, this can happen to a new Copilot pull request that contains only its initial empty commit.
 
 ### Action inputs
 
