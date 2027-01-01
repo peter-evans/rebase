@@ -100,6 +100,29 @@ jobs:
           head: 'my-org:*'
 ```
 
+### Drop commits that were empty from the start
+
+Pass `--no-keep-empty` through `rebase-options` to drop commits originally created with no changes when replaying a branch onto its updated base.
+Use a runner whose Git supports this option. The behaviour below was verified with Git 2.56.1.
+
+```yml
+name: Rebase and drop empty commits
+on: workflow_dispatch
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: peter-evans/rebase@v4
+        with:
+          rebase-options: --no-keep-empty
+```
+
+This option alone does not rewrite a branch that is already up to date with its base, so its empty commits remain.
+If a branch needs rebasing and all its commits were empty from the start, it can end up pointing to the same commit as its base.
+
 ### Action inputs
 
 | Name | Description | Default |
